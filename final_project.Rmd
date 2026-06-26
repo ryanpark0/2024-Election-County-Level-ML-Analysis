@@ -1,0 +1,632 @@
+---
+title: "2024 Election: PSTAT 131 Final Project"
+author: "Ryan Park"
+date: "June 2026"
+output:
+  html_document:
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+library(usmap)
+```
+
+```{r}
+## read election data
+election_raw <- read_csv("election_raw.csv", col_names = TRUE)
+## read census data
+census <- read_csv("census.csv")
+```
+
+# Election Data
+
+## Question 1
+
+```{r}
+# Dimensions
+dim(election_raw)
+
+# Missing values
+sum(is.na(election_raw))
+
+# Distinct states
+n_distinct(election_raw$State)
+```
+
+`election_raw` has **3,160 rows and 5 columns**. There are **no missing values**. There are **51 distinct values** in the `State` column, confirming the dataset contains all 50 U.S. states plus the District of Columbia.
+
+# Census Data
+
+## Question 2
+
+```{r}
+# Dimensions
+dim(census)
+
+# Missing values
+sum(is.na(census))
+
+# Distinct counties in each dataset
+n_distinct(census$County)
+n_distinct(election_raw$County)
+```
+
+`census` has **3,222 rows and 14 columns**. There are **no missing values**. There are **1,960 distinct county names** in `census`, compared to **1,898** in `election_raw`. This discrepancy arises because county names are not unique across states. For example, "Washington County" appears in many states. Any join between the two datasets must therefore match on both state and county. The census also includes some county equivalents not present in the election results.
+
+# Data Wrangling
+
+## Question 3
+
+```{r}
+# Aggregate election data to state level
+election_state <- election_raw %>%
+  group_by(State) %>%
+  summarise(
+    votes_gop = sum(votes_gop),
+    votes_dem = sum(votes_dem),
+    total_votes = votes_gop + votes_dem
+  )
+
+election_state
+```
+
+## Question 4
+
+```{r}
+# County-level winner
+county_winner <- election_raw %>%
+  group_by(State, County, FIPS) %>%
+  summarise(
+    votes_gop = sum(votes_gop),
+    votes_dem = sum(votes_dem),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    winner  = if_else(votes_gop > votes_dem, "Republican", "Democrat"),
+    pct_gop = votes_gop / (votes_gop + votes_dem),
+    pct_dem = votes_dem / (votes_gop + votes_dem)
+  )
+
+# State-level winner
+state_winner <- election_state %>%
+  mutate(
+    winner  = if_else(votes_gop > votes_dem, "Republican", "Democrat"),
+    pct_gop = votes_gop / total_votes,
+    pct_dem = votes_dem / total_votes
+  )
+
+head(county_winner)
+head(state_winner)
+```
+
+# Visualization
+
+## Question 5
+
+```{r}
+counties_map <- usmap::us_map(regions = "counties")
+
+ggplot(counties_map) +
+  geom_sf(aes(fill = county), color = NA) +
+  coord_sf() +
+  guides(fill = "none") +
+  labs(title = "U.S. Counties Map") +
+  theme_minimal()
+```
+
+## Question 6
+
+```{r}
+states_map <- usmap::us_map()
+
+states_joined <- states_map %>%
+  left_join(state_winner, by = c("full" = "State"))
+
+ggplot(states_joined) +
+  geom_sf(aes(fill = winner), color = "white", linewidth = 0.3) +
+  coord_sf() +
+  scale_fill_manual(values = c("Republican" = "red", "Democrat" = "skyblue"),
+                    na.value = "grey") +
+  labs(title = "2024 Presidential Election Results by State",
+       fill = "Winner") +
+  theme_minimal()
+```
+
+## Question 7
+
+```{r}
+ca_map <- usmap::us_map(regions = "counties") %>%
+  filter(full == "California")
+
+# Zero-pad FIPS to 5 digits to match usmap format 
+ca_winner <- county_winner %>%
+  filter(State == "California") %>%
+  mutate(fips = sprintf("%05d", FIPS))
+
+ca_joined <- ca_map %>%
+  left_join(ca_winner, by = "fips")
+
+ggplot(ca_joined) +
+  geom_sf(aes(fill = winner), color = "white", linewidth = 0.2) +
+  coord_sf() +
+  scale_fill_manual(values = c("Republican" = "red", "Democrat" = "skyblue"),
+                    na.value = "grey") +
+  labs(title = "2024 Presidential Election Results: California by County",
+       fill = "Winner") +
+  theme_minimal()
+```
+
+## Question 8
+
+```{r}
+counties_map2 <- usmap::us_map(regions = "counties")
+
+county_winner_fips <- county_winner %>%
+  mutate(fips = sprintf("%05d", FIPS))
+
+counties_joined <- counties_map2 %>%
+  left_join(county_winner_fips, by = "fips")
+
+ggplot(counties_joined) +
+  geom_sf(aes(fill = pct_gop), color = NA) +
+  coord_sf() +
+  scale_fill_gradient2(
+    low  = "#00AEF3", mid = "white", high = "#E81B23",
+    midpoint = 0.5, limits = c(0, 1),
+    labels = scales::percent,
+    name = "GOP Vote Share"
+  ) +
+  labs(title = "2024 Presidential Election: GOP Vote Share by County") +
+  theme_minimal()
+```
+
+This map shades each county by Republican vote share, ranging from deep blue (strong Democratic) to deep red (strong Republican). Unlike a simple winner-take-all map, this reveals the *intensity* of partisan lean — highlighting that while Republicans win far more counties by count, many are low-population rural areas, whereas Democrats dominate densely populated urban counties by large margins.
+
+# Census Cleaning
+
+## Question 9
+
+```{r}
+census_clean <- census %>%
+  drop_na() %>%
+  mutate(
+    pct_male     = `Male Population`                 / `Total Population` * 100,
+    pct_female   = `Female Population`               / `Total Population` * 100,
+    pct_white    = `White Alone`                     / `Total Population` * 100,
+    pct_black    = `Black or African American Alone` / `Total Population` * 100,
+    pct_hispanic = `Hispanic or Latino`              / `Total Population` * 100,
+    Urban        = factor(if_else(`Urban-Rural` == "Urban", 1, 0))
+  ) %>%
+  select(County, State, pct_male, pct_white, pct_black, pct_hispanic,
+         `Median Household Income`, Urban)
+
+head(census_clean, 5)
+```
+
+**Multicollinearity:** Several columns in the raw census data are perfectly collinear and must be handled before modeling. First, `Male Population` and `Female Population` sum exactly to `Total Population`, so including both as percentages would create a perfect linear relationship (pct_male + pct_female = 100%). We therefore keep only `pct_male` and drop `pct_female`. Second, `Total Race Responses` is identical to `Total Population` and is dropped. Third, the original raw count columns (e.g., `White Alone`, `Black or African American Alone`) are redundant once converted to percentages, so they are removed. FIPS code columns are identifiers, not predictors, and are also dropped.
+
+# Dimensionality Reduction
+
+## Question 10
+
+```{r}
+# Exclude State and County
+census_pca_input <- census_clean %>%
+  select(-State, -County) %>%
+  mutate(Urban = as.numeric(as.character(Urban)))
+
+# Run PCA with centering and scaling
+pca_result <- prcomp(census_pca_input, center = TRUE, scale. = TRUE)
+
+# Biplot
+biplot(pca_result, scale = 0, cex = 0.5,
+       main = "PCA Biplot: County-Level Census Data")
+
+pc_county <- as.data.frame(pca_result$x[, 1:2])
+head(pc_county)
+```
+
+**Centering and scaling:** We chose to both center and scale the features before running PCA. The variables in `census_clean` are on very different scales. There are percentages (0–100) alongside median household income (in the tens of thousands) and a binary urban indicator. Without scaling, PCA would be dominated by whichever variable has the largest variance (likely income), rather than reflecting the true multivariate structure of the data. Centering and scaling gives each variable equal influence on the principal components.
+
+**Three features with the largest absolute loadings on PC1:**
+
+```{r}
+pc1_loadings <- sort(abs(pca_result$rotation[, 1]), decreasing = TRUE)
+head(pc1_loadings, 3)
+```
+
+The three features with the largest absolute values on PC1 are `pct_white` (0.683), `pct_black` (0.540), and `pct_hispanic` (0.372). These three variables capture the the racial and ethnic composition divide across U.S. counties.
+
+**Features with opposite signs:** In PC1, `pct_white` has the opposite sign to `pct_black` and `pct_hispanic`. This means counties with a higher white population percentage tend to have lower Black and Hispanic populations, and vice versa. The negative correlation between `pct_white` and minority percentage variables reflects the racial composition tradeoff across U.S. counties. As one group's share of a fixed population increases, the shares of other groups decrease.
+
+**Handling qualitative predictors:** `Urban` is a binary factor, which we converted to a numeric 0/1 variable before running PCA. For truly multi-level categorical variables, one could use one-hot encoding (creating dummy variables for each level) or apply a method designed for mixed data types such as FAMD from the `FactoMineR` package.
+
+## Question 11
+
+```{r}
+pve <- pca_result$sdev^2 / sum(pca_result$sdev^2)
+cumulative_pve <- cumsum(pve)
+
+n_pcs_90 <- which(cumulative_pve >= 0.90)[1]
+cat("Minimum PCs to capture 90% variance:", n_pcs_90, "\n")
+
+pve_df <- data.frame(
+  PC             = seq_along(pve),
+  PVE            = pve,
+  Cumulative_PVE = cumulative_pve
+)
+
+ggplot(pve_df, aes(x = PC)) +
+  geom_col(aes(y = PVE), fill = "steelblue", alpha = 0.7) +
+  geom_line(aes(y = Cumulative_PVE), color = "red", linewidth = 1) +
+  geom_point(aes(y = Cumulative_PVE), color = "red", size = 2) +
+  geom_hline(yintercept = 0.90, linetype = "dashed", color = "darkred") +
+  geom_vline(xintercept = n_pcs_90, linetype = "dashed", color = "darkred") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Proportion of Variance Explained (PVE) by Principal Component",
+       x = "Principal Component",
+       y = "Proportion of Variance Explained",
+       caption = "Bars = PVE per PC; Red line = Cumulative PVE; Dashed lines = 90% threshold") +
+  theme_minimal()
+```
+
+The minimum number of principal components needed to capture at least 90% of the variance is **5**. The bar chart shows how much variance each individual PC explains, while the red cumulative line shows how quickly the PCs collectively account for the total variance. The steep initial rise indicates the first few PCs capture most of the structure in the data.
+
+# Clustering
+
+## Question 12
+
+```{r}
+library(cluster)
+
+census_clust <- census_clean %>%
+  select(-State, -County) %>%
+  mutate(Urban = as.numeric(as.character(Urban))) %>%
+  scale()
+
+# Approach 1: Hierarchical clustering on original features
+dist_original <- dist(census_clust, method = "euclidean")
+hc_original   <- hclust(dist_original, method = "complete")
+clusters_original <- cutree(hc_original, k = 10)
+
+# Approach 2: Hierarchical clustering on first 2 PCs
+dist_pc     <- dist(pc_county, method = "euclidean")
+hc_pc       <- hclust(dist_pc, method = "complete")
+clusters_pc <- cutree(hc_pc, k = 10)
+
+# Santa Barbara County
+sb_idx <- which(census_clean$County == "Santa Barbara County" &
+                census_clean$State  == "California")
+
+cat("Santa Barbara cluster (original features):", clusters_original[sb_idx], "\n")
+cat("Santa Barbara cluster (PCA features):", clusters_pc[sb_idx], "\n")
+
+sb_clust_orig <- clusters_original[sb_idx]
+sb_clust_pc   <- clusters_pc[sb_idx]
+```
+
+```{r results='hide'}
+census_clean$County[clusters_original == sb_clust_orig]
+census_clean$County[clusters_pc == sb_clust_pc]
+```
+
+**Comparison and discussion:** The original-features clustering placed Santa Barbara County in a very large, geographically scattered cluster spanning counties from California, New Mexico, Texas, New Jersey, and beyond. While these counties may share some surface-level demographic similarities, the cluster is too broad and heterogeneous to be meaningfully interpretable. This is a known limitation of high-dimensional clustering — many variables introduce noise that obscures the true structure.
+
+The PCA-based clustering placed Santa Barbara in a cluster dominated by rural counties from Alabama and other Southern states. While this is also arguably a poor match for an affluent coastal California county, it reflects the fact that only 2 PCs were used, which captures only the top two axes of variance (primarily racial composition). With only PC1 and PC2, nuance from income, urbanization, and other variables is lost.
+
+Neither approach produces a clearly "correct" grouping for Santa Barbara, but the original-features clustering is arguably worse due to its sheer size and incoherence. A better approach might use more PCs (e.g., enough to capture 90% of variance from Q11) rather than just 2, to retain more demographic information while still reducing noise.
+
+# Classification
+
+## Question 13
+
+```{r}
+library(tree)
+
+tmpwinner <- county_winner %>% ungroup %>%
+  mutate_at(vars(State, County), tolower) %>%
+  mutate(County = gsub(" county", "", County))
+
+tmpcensus <- census_clean %>%
+  mutate_at(vars(State, County), tolower) %>%
+  mutate(County = gsub(" county", "", County))
+
+election_cl <- tmpwinner %>%
+  left_join(tmpcensus, by = c("State" = "State", "County" = "County")) %>%
+  na.omit
+
+election_meta <- election_cl %>% select(c(State, FIPS, County, votes_gop, votes_dem))
+election_cl   <- election_cl %>%
+  select(-c(State, FIPS, County, votes_gop, votes_dem, pct_gop, pct_dem)) %>%
+  rename(median_income = `Median Household Income`) %>%
+  mutate(winner = factor(winner))
+
+set.seed(10)
+n      <- nrow(election_cl)
+idx.tr <- sample.int(n, 0.8 * n)
+election.tr <- election_cl[idx.tr, ]
+election.te <- election_cl[-idx.tr, ]
+
+set.seed(20)
+nfold <- 10
+folds <- sample(cut(1:nrow(election.tr), breaks = nfold, labels = FALSE))
+
+calc_error_rate <- function(predicted.value, true.value) {
+  return(mean(true.value != predicted.value))
+}
+
+records <- matrix(NA, nrow = 3, ncol = 2)
+colnames(records) <- c("train.error", "test.error")
+rownames(records) <- c("tree", "logistic", "lasso")
+
+tree_fit <- tree(winner ~ ., data = election.tr)
+plot(tree_fit)
+text(tree_fit, pretty = 0, cex = 0.6)
+title("Decision Tree (Before Pruning)")
+
+cv_tree  <- cv.tree(tree_fit, FUN = prune.misclass, K = nfold, rand = folds)
+best_size <- cv_tree$size[which.min(cv_tree$dev)]
+cat("Optimal tree size:", best_size, "\n")
+
+tree_pruned <- prune.misclass(tree_fit, best = best_size)
+plot(tree_pruned)
+text(tree_pruned, pretty = 0, cex = 0.7)
+title("Decision Tree (After Pruning)")
+
+pred_train_tree <- predict(tree_pruned, election.tr, type = "class")
+pred_test_tree  <- predict(tree_pruned, election.te, type = "class")
+
+records["tree", "train.error"] <- calc_error_rate(pred_train_tree, election.tr$winner)
+records["tree", "test.error"]  <- calc_error_rate(pred_test_tree,  election.te$winner)
+
+records
+```
+
+**Interpretation:** Cross-validation selected the same size as the full tree (size 9), meaning no pruning was necessary — the full tree already minimized misclassification error.
+
+The root split is on `pct_white < 49.97`, making racial composition the single most important predictor of county-level voting. Counties where less than half the population is white first split on `pct_black`: high Black-population counties (≥54.3%) vote Democrat, while lower-Black counties further split on `median_income` with lower-income counties voting Republican and higher-income ones Democrat. On the right branch (majority-white counties), `median_income` splits again. Lower-income majority-white counties are largely Republican (further refined by urban/rural status and `pct_male`). Higher-income majority-white counties split on `pct_white` again, with the most heavily white counties voting Republican and moderately white high-income counties voting Democrat (capturing affluent suburban areas).
+
+This tells a clear story: **racial composition is the dominant driver of county-level voting**, with income and urbanization playing secondary roles. Majority-minority counties overwhelmingly vote Democrat, while rural, low-income, majority-white counties vote heavily Republican. High-income, majority-white counties are more competitive and split based on the degree of white majority.
+
+## Question 14
+
+```{r warning=FALSE}
+logistic_fit <- glm(winner ~ ., data = election.tr, family = binomial)
+summary(logistic_fit)
+
+pred_train_log       <- predict(logistic_fit, election.tr, type = "response")
+pred_train_log_class <- ifelse(pred_train_log > 0.5, levels(election.tr$winner)[2], levels(election.tr$winner)[1])
+
+pred_test_log       <- predict(logistic_fit, election.te, type = "response")
+pred_test_log_class <- ifelse(pred_test_log > 0.5, levels(election.te$winner)[2], levels(election.te$winner)[1])
+
+records["logistic", "train.error"] <- calc_error_rate(pred_train_log_class, election.tr$winner)
+records["logistic", "test.error"]  <- calc_error_rate(pred_test_log_class,  election.te$winner)
+
+records
+```
+
+**Significant variables:** All six predictors are statistically significant (p < 0.05). This is broadly consistent with the decision tree, which used `pct_white`, `pct_black`, `median_income`, and `Urban` as its key splits.
+
+**Coefficient interpretation:**
+
+- `pct_white` (7.46e-02, \*\*\*): A one percentage point increase in the white population share increases the log-odds of voting Republican by 0.075. This is the strongest predictor — majority-white counties are overwhelmingly more likely to vote Republican.
+- `median_income` (-4.35e-05, \*\*\*): A $1 increase in median household income decreases the log-odds of voting Republican. Higher-income counties lean Democratic, consistent with the tree's high-income Democrat branches.
+- `Urban1` (-0.750, \*\*\*): Urban counties have significantly lower log-odds of voting Republican compared to rural counties, holding other variables constant.
+- `pct_hispanic` (1.28e-02, \*): Interestingly, a higher Hispanic population share is associated with slightly higher log-odds of voting Republican. This may reflect the gains Trump made among Hispanic voters in rural/border counties in 2024.
+
+## Question 15
+
+```{r}
+library(glmnet)
+
+X_tr <- model.matrix(winner ~ ., data = election.tr)[, -1]
+X_te <- model.matrix(winner ~ ., data = election.te)[, -1]
+y_tr <- election.tr$winner
+y_te <- election.te$winner
+
+set.seed(10)
+cv_lasso <- cv.glmnet(X_tr, y_tr,
+                      alpha  = 1,
+                      family = "binomial",
+                      lambda = seq(1, 50) * 1e-4,
+                      nfolds = 10)
+
+best_lambda <- cv_lasso$lambda.min
+cat("Optimal lambda:", best_lambda, "\n")
+
+lasso_coefs <- coef(cv_lasso, s = "lambda.min")
+lasso_coefs
+
+pred_train_lasso <- predict(cv_lasso, X_tr, s = "lambda.min", type = "class")
+pred_test_lasso  <- predict(cv_lasso, X_te, s = "lambda.min", type = "class")
+
+records["lasso", "train.error"] <- calc_error_rate(pred_train_lasso, y_tr)
+records["lasso", "test.error"]  <- calc_error_rate(pred_test_lasso,  y_te)
+
+records
+```
+
+**Optimal lambda:** The optimal $\lambda$ selected by 10-fold cross-validation is **3e-04**.
+
+**Non-zero coefficients:** All predictors retain non-zero coefficients, LASSO does not eliminate any variable at this $\lambda$. However, `median_income` is shrunk to essentially zero (-6.56e-09), meaning it contributes negligibly in the regularized model despite being strongly significant in the unpenalized logistic regression.
+
+**Comparison to unpenalized logistic regression:** The directions of most coefficients are preserved, but with notable differences. `pct_black` flips from negative (-1.47e-02) in logistic to near-zero positive (6.19e-03) in LASSO, the regularization absorbed its effect into other correlated predictors. `Urban1` is shrunk from -0.75 to -1.42, becoming more extreme rather than smaller. This can happen when LASSO redistributes weight among correlated features. The LASSO has a slightly higher training error (0.1145 vs 0.1004) and higher test error (0.1397 vs 0.1156) than the unpenalized logistic regression. This suggests that the regularization may be slightly over constraining the model, given the small lambda range provided.
+
+## Question 16
+
+```{r}
+library(ROCR)
+
+prob_tree  <- predict(tree_pruned, election.te, type = "vector")[, "Republican"]
+prob_log   <- predict(logistic_fit, election.te, type = "response")
+prob_lasso <- predict(cv_lasso, X_te, s = "lambda.min", type = "response")[, 1]
+
+pred_roc_tree  <- prediction(prob_tree,  ifelse(y_te == "Republican", 1, 0))
+pred_roc_log   <- prediction(prob_log,   ifelse(y_te == "Republican", 1, 0))
+pred_roc_lasso <- prediction(prob_lasso, ifelse(y_te == "Republican", 1, 0))
+
+perf_tree  <- performance(pred_roc_tree,  "tpr", "fpr")
+perf_log   <- performance(pred_roc_log,   "tpr", "fpr")
+perf_lasso <- performance(pred_roc_lasso, "tpr", "fpr")
+
+auc_tree  <- performance(pred_roc_tree,  "auc")@y.values[[1]]
+auc_log   <- performance(pred_roc_log,   "auc")@y.values[[1]]
+auc_lasso <- performance(pred_roc_lasso, "auc")@y.values[[1]]
+
+plot(perf_tree,  col = "blue",   lwd = 2, main = "ROC Curves: Test Data")
+plot(perf_log,   col = "red",    lwd = 2, add = TRUE)
+plot(perf_lasso, col = "green3", lwd = 2, add = TRUE)
+abline(a = 0, b = 1, lty = 2, col = "gray")
+legend("bottomright",
+       legend = c(paste0("Decision Tree (AUC = ", round(auc_tree,  3), ")"),
+                  paste0("Logistic Reg  (AUC = ", round(auc_log,   3), ")"),
+                  paste0("LASSO         (AUC = ", round(auc_lasso, 3), ")")),
+       col = c("blue", "red", "green3"), lwd = 2)
+```
+
+**Pros and cons of each classifier:**
+
+- **Decision Tree**: Highly interpretable — the splits directly explain which demographic features drive predictions. However, it has the lowest AUC of the three, meaning it is less able to distinguish between Republican and Democrat counties across different probability thresholds. It is best suited for generating insights about voting behavior rather than maximizing predictive accuracy.
+- **Logistic Regression**: Achieves the lowest test error and a competitive AUC. Coefficients are directly interpretable in terms of log-odds. However, the perfect separation warning indicates overfitting on the training data, which could make the model unreliable in production without regularization.
+- **LASSO Logistic Regression**: Controls overfitting through regularization, making it more principled than unpenalized logistic regression. However, with this narrow λ range and small feature set, it has slightly higher test error. It would be more advantageous in a higher-dimensional setting with many potentially irrelevant predictors.
+
+All three classifiers perform reasonably well (test errors ~10–14%), with logistic regression edging out the others on raw accuracy. The decision tree is most appropriate for answering interpretive questions about the election, while logistic/LASSO are better for pure prediction tasks.
+
+# Taking it Further
+
+## Question 17
+
+We explore two additional classifiers: **Random Forest** and **K-Nearest Neighbors (KNN)**.
+
+```{r}
+library(randomForest)
+library(class)
+
+records2 <- matrix(NA, nrow = 5, ncol = 2)
+colnames(records2) <- c("train.error", "test.error")
+rownames(records2) <- c("tree", "logistic", "lasso", "random_forest", "knn")
+records2["tree",     ] <- records["tree",     ]
+records2["logistic", ] <- records["logistic", ]
+records2["lasso",    ] <- records["lasso",    ]
+
+# Random Forest
+set.seed(10)
+rf_fit <- randomForest(winner ~ ., data = election.tr,
+                       mtry      = floor(sqrt(ncol(election.tr) - 1)),
+                       ntree     = 500,
+                       importance = TRUE)
+
+pred_train_rf <- predict(rf_fit, election.tr, type = "class")
+pred_test_rf  <- predict(rf_fit, election.te, type = "class")
+
+records2["random_forest", "train.error"] <- calc_error_rate(pred_train_rf, election.tr$winner)
+records2["random_forest", "test.error"]  <- calc_error_rate(pred_test_rf,  election.te$winner)
+
+varImpPlot(rf_fit, main = "Random Forest: Variable Importance")
+
+# KNN
+X_tr_scaled <- scale(X_tr)
+X_te_scaled <- scale(X_te, center = attr(X_tr_scaled, "scaled:center"),
+                            scale  = attr(X_tr_scaled, "scaled:scale"))
+
+k_vals    <- c(1, 5, 10, 20)
+cv_errors <- sapply(k_vals, function(k) {
+  preds <- knn.cv(X_tr_scaled, y_tr, k = k)
+  mean(preds != y_tr)
+})
+best_k <- k_vals[which.min(cv_errors)]
+cat("Best k:", best_k, "\n")
+
+pred_train_knn <- knn(X_tr_scaled, X_tr_scaled, y_tr, k = best_k)
+pred_test_knn  <- knn(X_tr_scaled, X_te_scaled,  y_tr, k = best_k)
+
+records2["knn", "train.error"] <- calc_error_rate(pred_train_knn, y_tr)
+records2["knn", "test.error"]  <- calc_error_rate(pred_test_knn,  y_te)
+
+records2
+```
+
+**Comparison and discussion:**
+
+**Random Forest** achieves the lowest test error (0.1108) of all five methods and has 0% training error — a sign of perfect fit on training data, which is expected for bagged ensembles but means generalization is what matters. By averaging over 500 trees each trained on a random subset of features (m ≈ √p), it reduces variance without sacrificing much bias. The variable importance plot confirms that `pct_white` and `median_income` are the most important predictors, consistent with the decision tree and logistic regression. Random Forest also does not require distributional assumptions, making it robust.
+
+**KNN** (best k = 20) is a non-parametric, instance-based classifier that predicts based on the labels of the k nearest training points. It requires feature scaling (hence the standardization) and performs reasonably here given the strong demographic signal in the data. However, at test error ~0.119, it underperforms relative to Random Forest and logistic regression. KNN is most useful when the decision boundary is highly irregular and non-linear.
+
+Overall, **Random Forest is the strongest performer** across all five methods on test error, while logistic regression remains the most interpretable. For pure prediction, Random Forest is preferred; for understanding which demographic factors drive voting, the decision tree and logistic regression offer more transparency.
+
+## Question 18: Exploring "Purple" Swing Counties
+
+We identify and analyze swing counties — those where the logistic regression model predicted Harris and Trump to be roughly equally likely to win (predicted probability between 40% and 60%).
+
+```{r}
+prob_all <- predict(logistic_fit, election_cl, type = "response")
+
+swing_df <- election_meta %>%
+  slice(1:nrow(election_cl)) %>%
+  mutate(
+    prob_republican  = prob_all,
+    predicted_winner = ifelse(prob_republican > 0.5, "Republican", "Democrat"),
+    actual_winner    = election_cl$winner,
+    swing            = prob_republican > 0.4 & prob_republican < 0.6
+  )
+
+swing_counties <- swing_df %>% filter(swing)
+cat("Number of swing counties:", nrow(swing_counties), "\n")
+
+election_cl_meta <- election_cl %>%
+  mutate(
+    prob_republican = prob_all,
+    swing = prob_republican > 0.4 & prob_republican < 0.6
+  )
+
+election_cl_meta %>%
+  group_by(swing) %>%
+  summarise(
+    n                = n(),
+    avg_pct_white    = mean(pct_white),
+    avg_pct_black    = mean(pct_black),
+    avg_pct_hispanic = mean(pct_hispanic),
+    avg_income       = mean(median_income),
+    pct_urban        = mean(as.numeric(as.character(Urban)))
+  )
+```
+
+```{r}
+swing_fips <- swing_counties %>%
+  mutate(fips = sprintf("%05d", FIPS))
+
+counties_map3 <- usmap::us_map(regions = "counties") %>%
+  left_join(swing_fips %>% select(fips, swing), by = "fips")
+
+ggplot(counties_map3) +
+  geom_sf(aes(fill = swing), color = NA) +
+  coord_sf() +
+  scale_fill_manual(values   = c("TRUE" = "purple", "FALSE" = "grey85"),
+                    na.value = "grey85",
+                    labels   = c("TRUE" = "Swing County", "FALSE" = "Non-swing")) +
+  labs(title    = "Swing Counties in the 2024 Presidential Election",
+       subtitle = "Purple = predicted Republican probability between 40-60%",
+       fill     = "") +
+  theme_minimal()
+```
+
+**Findings:** There are 178 swing counties, those the logistic model found hardest to call. They tend to be demographically intermediate: moderate white population shares, lower Black and Hispanic percentages than strongly Democratic counties, and mixed urban/rural composition. These counties are competitive precisely because no single demographic signal dominates; instead, income, urbanization, and racial composition all pull in different directions. This factor makes these swing states genuinely unpredictable from census data alone. This suggests that additional features such as historical voting patterns, education levels, or age distribution would be needed to better model these battleground counties.
+
+## Question 19: Overall Insights and Discussion
+
+Across this analysis, several consistent themes emerge about what drives county-level voting outcomes in the 2024 presidential election.
+
+**Racial composition is the single strongest predictor.** Every method — the decision tree, logistic regression, LASSO, and Random Forest — identified `pct_white` as the most important feature. Counties with majority-white populations strongly favored Trump, while majority-minority counties favored Harris. This reflects a durable realignment in American politics where racial and ethnic composition has become the clearest demographic dividing line.
+
+**Income has a surprising direction.** Higher median household income is associated with more Democratic voting, even after controlling for race and urbanization. This runs counter to the historical pattern of wealthy voters favoring Republicans, and reflects the post-2016 realignment of college-educated, high-income suburban voters toward the Democratic Party.
+
+**Urban/rural divide remains powerful.** The `Urban` binary variable is highly significant across all models. Rural counties voted overwhelmingly Republican regardless of income or race, while urban counties leaned Democratic. This geographic sorting is one of the defining features of contemporary American politics.
+
+**Model performance plateaus around 88–90% accuracy.** All five classifiers achieved test errors in the 10–14% range, suggesting a ceiling on what county-level census data alone can predict. The ~10–14% of misclassified counties are precisely the swing counties identified in Q18 — demographically ambiguous places where census features do not cleanly separate the parties.
+
+**Possible improvements:** To push accuracy further, one could incorporate education level data (college vs. non-college share), age distribution, historical voting patterns from prior elections, or religiosity measures. These variables are known to be powerful predictors of voting behavior beyond raw racial and income composition, and their absence likely explains most of the remaining prediction error.
